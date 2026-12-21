@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 
 // 'home' | 'studio' | 'notebook' | 'login' | 'signup'
 const page = ref('home')
@@ -51,11 +51,127 @@ const samples = [
 const current = ref({ ...samples[0], notes: [...samples[0].notes] })
 const selectedFilter = ref('الكل')
 const notebookItems = ref([{ ...samples[0], notes: [...samples[0].notes] }])
+const STORAGE_KEY = 'nazrah_notebook_v1'
+
+onMounted(() => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        notebookItems.value = parsed
+      }
+    }
+  } catch {
+    // تجاهل أي بيانات تالفة في التخزين المحلي
+  }
+})
+
+watch(
+  notebookItems,
+  (items) => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
+    } catch {
+      // لو الصورة المرفوعة كبيرة جداً وتجاوزت حد localStorage
+      statusMessage.value = 'الصورة كبيرة للتخزين الدائم؛ بقيت في الجلسة الحالية.'
+    }
+  },
+  { deep: true }
+)
+
+function removeFromNotebook(id) {
+  notebookItems.value = notebookItems.value.filter((item) => item.id !== id)
+}
+
 const statusMessage = ref('')
 const authNotice = ref('')
 const email = ref('')
 const password = ref('')
 const fullName = ref('')
+
+function rgbToHex(r, g, b) {
+  const toHex = (n) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0')
+  return '#' + toHex(r) + toHex(g) + toHex(b)
+}
+
+function colorDistance(a, b) {
+  return Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b)
+}
+
+function extractPaletteFromDataUrl(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const canvas = document.createElement('canvas')
+      const size = 64
+      canvas.width = size
+      canvas.height = size
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })
+      if (!ctx) {
+        resolve({ primary: '#f2efe8', secondary: '#35495e', accent: '#a67c52' })
+        return
+      }
+
+      ctx.drawImage(img, 0, 0, size, size)
+      const imageData = ctx.getImageData(0, 0, size, size)
+      const data = imageData.data
+      const buckets = new Map()
+
+      for (let i = 0; i < data.length; i += 4) {
+        const alpha = data[i + 3]
+        if (alpha < 128) continue
+       const r = Math.round(data[i] / 24) * 24
+        const g = Math.round(data[i + 1] / 24) * 24
+        const b = Math.round(data[i + 2] / 24) * 24
+        const key = r + ',' + g + ',' + b
+        const entry = buckets.get(key) || { r: 0, g: 0, b: 0, count: 0 }
+        entry.r += data[i]
+        entry.g += data[i + 1]
+        entry.b += data[i + 2]
+        entry.count += 1
+        buckets.set(key, entry)
+      }
+
+      const sorted = Array.from(buckets.values())
+        .map((e) => ({
+          r: e.r / e.count,
+          g: e.g / e.count,
+          b: e.b / e.count,
+          count: e.count
+        }))
+        .sort((a, b) => b.count - a.count)
+
+      const picked = []
+      for (const candidate of sorted) {
+        if (picked.every((p) => colorDistance(p, candidate) > 55)) {
+          picked.push(candidate)
+        }
+        if (picked.length === 3) break
+      }
+
+      const fallback = [
+        { r: 242, g: 239, b: 232 },
+        { r: 53, g: 73, b: 94 },
+        { r: 166, g: 124, b: 82 }
+      ]
+      while (picked.length < 3) picked.push(fallback[picked.length])
+
+      resolve({
+        primary: rgbToHex(picked[0].r, picked[0].g, picked[0].b),
+        secondary: rgbToHex(picked[1].r, picked[1].g, picked[1].b),
+        accent: rgbToHex(picked[2].r, picked[2].g, picked[2].b)
+      })
+    }
+    img.onerror = () => {
+      resolve({ primary: '#f2efe8', secondary: '#35495e', accent: '#a67c52' })
+    }
+    img.src = dataUrl
+  })
+}
 
 function goTo(target) {
   page.value = target
@@ -76,26 +192,31 @@ function triggerUpload() {
 }
 
 function handleFileUpload(event) {
-  const file = event.target.files?.[0]
+  const input = event.target
+  const file = input.files && input.files[0]
   if (!file) return
 
   const reader = new FileReader()
-  reader.onload = () => {
+  reader.onload = async () => {
+    const dataUrl = String(reader.result || '')
+    const palette = await extractPaletteFromDataUrl(dataUrl)
     const cleanName = file.name.replace(/\.[^/.]+$/, '') || 'مساحة مرفوعة'
+
     current.value = {
       id: 'upload-' + Date.now(),
       title: cleanName,
       spaceType: 'صالات',
-      image: String(reader.result),
+      image: dataUrl,
       ratios: { primary: 60, secondary: 30, accent: 10 },
-      colors: { primary: '#F2EFE8', secondary: '#35495E', accent: '#A67C52' },
+      colors: palette,
       notes: [
-        'توزيع أولي للسطح الأساسي قبل التعديل.',
-        'موازنة الكتل المتوسطة مع اتجاه الضوء.',
-        'تحديد نقطة استقرار واحدة داخل اللقطة.'
+        'اللون السائد المستخرج: ' + palette.primary,
+        'اللون الثانوي المستخرج: ' + palette.secondary,
+        'لمسة التركيز المستخرجة: ' + palette.accent
       ]
     }
-    statusMessage.value = 'تم تحميل الصورة؛ يمكنك حفظها في الدفتر.'
+    statusMessage.value = 'تم استخراج الألوان من الصورة؛ يمكنك حفظها في الدفتر.'
+    input.value = ''
   }
   reader.readAsDataURL(file)
 }
@@ -124,13 +245,14 @@ const filteredNotebook = computed(() => {
   return notebookItems.value.filter((item) => item.spaceType === selectedFilter.value)
 })
 </script>
-[21/12/2026 08:27 ص] Khadija Ahmed: <template>
+
+<template>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand-lockup" @click="goTo('home')" style="cursor: pointer;">
         <div class="brand-mark" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-            <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="1.5" />
+           <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="1.5" />
             <path d="M6.5 12C8.2 9.3 10 8 12 8C14 8 15.8 9.3 17.5 12C15.8 14.7 14 16 12 16C10 16 8.2 14.7 6.5 12Z" stroke="currentColor" stroke-width="1.5" />
             <circle cx="12" cy="12" r="1.8" fill="#A67C52" />
           </svg>
@@ -161,15 +283,13 @@ const filteredNotebook = computed(() => {
     <main v-if="page === 'home'">
       <section class="hero-card">
         <div>
-          <h2 class="hero-title">الذائقة تبدأ بلحظة انتباه صادقة.</h2>
+          <h2 class="hero-title">تعلّم كيف تُقرأ المساحة قبل أن تغيّرها.</h2>
           <p class="hero-story">
-            وُلدت «نَظْرَة» من فكرة بسيطة: قبل أن نغيّر جداراً أو نشتري قطعة أثاث، نحتاج أن نعرف
-            لماذا ترتاح أعيننا في مكان وتضيق في آخر. نجمع بين هدوء الورق وإحساس القاعدة لتكون
-            الخطوة التالية أوضح.
+            كثير منا يعجبه شكل غرفة في صورة، لكنه لا يعرف السبب: هل هو توازن الألوان، أم اتجاه الضوء، أم ترتيب الكتل؟ «نَظْرَة» بدأت لتقرّب هذا الفهم خطوة عملية؛ ترفع صورة أو تختار نموذجاً، تلاحظ النسب وتوزيع العناصر، وتبني عيناً أدق مع الوقت.
           </p>
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-            <button class="btn-primary" @click="goTo('studio')">ابدئي التحليل</button>
-            <button class="btn-secondary" @click="goTo('notebook')">افتحي الدفتر</button>
+            <button class="btn-primary" @click="goTo('studio')">ابدأ التحليل</button>
+            <button class="btn-secondary" @click="goTo('notebook')">افتح الدفتر</button>
           </div>
         </div>
 
@@ -180,21 +300,21 @@ const filteredNotebook = computed(() => {
 
       <section class="story-strip">
         <article class="card">
-          <strong>الحضور</strong>
+          <strong>الملاحظة</strong>
           <p class="brand-sub" style="margin-top: 6px; line-height: 1.7;">
-            قراءة المساحة كما هي في ضوئها الطبيعي قبل أي حكم سريع.
+            البدء من اللقطة نفسها لا من القوائم الجاهزة.
           </p>
         </article>
         <article class="card">
-          <strong>الاتزان</strong>
+          <strong>القاعدة</strong>
           <p class="brand-sub" style="margin-top: 6px; line-height: 1.7;">
-            فهم كيف يتقاسم الهدوء والعمق واللمسة المميزة حضور الغرفة.
+            ربط الإحساس العام بتوزيع واضح يسهل استيعابه.
           </p>
         </article>
         <article class="card">
-          <strong>الاستمرار</strong>
+          <strong>المراجعة</strong>
           <p class="brand-sub" style="margin-top: 6px; line-height: 1.7;">
-            الاحتفاظ بما يعلّمك في دفتر واحد يرافق اختياراتك القادمة.
+            جمع التجارب في مكان واحد للرجوع إليها عند الحاجة.
           </p>
         </article>
       </section>
@@ -227,6 +347,7 @@ const filteredNotebook = computed(() => {
             {{ sample.title }}
           </button>
         </div>
+
         <div style="margin-top: 16px;">
           <img
             :src="current.image"
@@ -235,8 +356,7 @@ const filteredNotebook = computed(() => {
           />
         </div>
       </section>
-
-      <aside class="card">
+       <aside class="card">
         <span style="font-size: 0.85rem; color: var(--ink-muted);">{{ current.spaceType }}</span>
         <h2 style="margin: 4px 0 8px;">{{ current.title }}</h2>
 
@@ -244,6 +364,12 @@ const filteredNotebook = computed(() => {
           <div :style="{ width: current.ratios.primary + '%', background: current.colors.primary }"></div>
           <div :style="{ width: current.ratios.secondary + '%', background: current.colors.secondary }"></div>
           <div :style="{ width: current.ratios.accent + '%', background: current.colors.accent }"></div>
+        </div>
+
+        <div style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.85rem; color: var(--ink-muted); margin-bottom: 10px;">
+          <span>60% {{ current.colors.primary }}</span>
+          <span>30% {{ current.colors.secondary }}</span>
+          <span>10% {{ current.colors.accent }}</span>
         </div>
 
         <ul class="lesson-list">
@@ -278,17 +404,42 @@ const filteredNotebook = computed(() => {
         </div>
       </div>
 
-      <div class="history-grid">
+      <p v-if="filteredNotebook.length === 0" class="brand-sub" style="margin: 12px 0;">
+        لا توجد عناصر محفوظة في هذا التصنيف حالياً.
+      </p>
+
+      <div v-else class="history-grid">
         <article
           v-for="item in filteredNotebook"
           :key="item.id"
           style="border: 1px solid var(--border-soft); border-radius: 14px; overflow: hidden; background: var(--bg-linen);"
         >
-          <img :src="item.image" :alt="item.title" style="width: 100%; height: 150px; object-fit: cover; display: block;" />
+          <img
+            :src="item.image"
+            :alt="item.title"
+            style="width: 100%; height: 150px; object-fit: cover; display: block;"
+          />
           <div style="padding: 12px;">
             <strong>{{ item.title }}</strong>
-            <div style="font-size: 0.82rem; color: var(--ink-muted); margin: 4px 0 10px;">{{ item.spaceType }}</div>
-            <button class="btn-secondary" style="width: 100%;" @click="openStudioWithSample(item)">فتح في التحليل</button>
+            <div style="font-size: 0.82rem; color: var(--ink-muted); margin: 4px 0 10px;">
+              {{ item.spaceType }}
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button
+                class="btn-secondary"
+                style="flex: 1;"
+                @click="openStudioWithSample(item)"
+              >
+                فتح في التحليل
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                @click="removeFromNotebook(item.id)"
+              >
+                حذف
+              </button>
+            </div>
           </div>
         </article>
       </div>
@@ -309,8 +460,7 @@ const filteredNotebook = computed(() => {
         <h2 style="margin: 0 0 14px;">
           {{ authMode === 'login' ? 'أهلاً بعودتك' : 'ابدئي دفتر جديد' }}
         </h2>
-
-        <form @submit.prevent="submitAuth">
+[21/12/2026 02:19 م] Khadija Ahmed: <form @submit.prevent="submitAuth">
           <div v-if="authMode === 'signup'" class="field">
             <label>الاسم</label>
             <input v-model="fullName" type="text" placeholder="اكتبي اسمك" />
