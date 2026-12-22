@@ -5,7 +5,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 const page = ref('home')
 const authMode = ref('login')
 const fileInputRef = ref(null)
-
+const isExtracting = ref(false)
 const samples = [
   {
     id: 'living-warm',
@@ -120,11 +120,10 @@ function extractPaletteFromDataUrl(dataUrl) {
       const imageData = ctx.getImageData(0, 0, size, size)
       const data = imageData.data
       const buckets = new Map()
-
       for (let i = 0; i < data.length; i += 4) {
         const alpha = data[i + 3]
         if (alpha < 128) continue
-       const r = Math.round(data[i] / 24) * 24
+        const r = Math.round(data[i] / 24) * 24
         const g = Math.round(data[i + 1] / 24) * 24
         const b = Math.round(data[i + 2] / 24) * 24
         const key = r + ',' + g + ',' + b
@@ -196,28 +195,42 @@ function handleFileUpload(event) {
   const file = input.files && input.files[0]
   if (!file) return
 
+  isExtracting.value = true
   const reader = new FileReader()
-  reader.onload = async () => {
-    const dataUrl = String(reader.result || '')
-    const palette = await extractPaletteFromDataUrl(dataUrl)
-    const cleanName = file.name.replace(/\.[^/.]+$/, '') || 'مساحة مرفوعة'
 
-    current.value = {
-      id: 'upload-' + Date.now(),
-      title: cleanName,
-      spaceType: 'صالات',
-      image: dataUrl,
-      ratios: { primary: 60, secondary: 30, accent: 10 },
-      colors: palette,
-      notes: [
-        'اللون السائد المستخرج: ' + palette.primary,
-        'اللون الثانوي المستخرج: ' + palette.secondary,
-        'لمسة التركيز المستخرجة: ' + palette.accent
-      ]
+  reader.onload = async () => {
+    try {
+      const dataUrl = String(reader.result || '')
+      const palette = await extractPaletteFromDataUrl(dataUrl)
+      const cleanName = file.name.replace(/\.[^/.]+$/, '') || 'مساحة مرفوعة'
+
+      current.value = {
+        id: 'upload-' + Date.now(),
+        title: cleanName,
+        spaceType: 'صالات',
+        image: dataUrl,
+        ratios: { primary: 60, secondary: 30, accent: 10 },
+        colors: palette,
+        notes: [
+          'اللون السائد المستخرج: ' + palette.primary,
+          'اللون الثانوي المستخرج: ' + palette.secondary,
+          'لمسة التركيز المستخرجة: ' + palette.accent
+        ]
+      }
+      statusMessage.value = 'تم استخراج الألوان من الصورة؛ راجعي العنوان والتصنيف ثم احفظي.'
+    } catch (err) {
+      statusMessage.value = 'تعذّر استخراج الألوان من الصورة.'
+    } finally {
+      isExtracting.value = false
+      input.value = ''
     }
-    statusMessage.value = 'تم استخراج الألوان من الصورة؛ يمكنك حفظها في الدفتر.'
-    input.value = ''
   }
+
+  reader.onerror = () => {
+    isExtracting.value = false
+    statusMessage.value = 'تعذّر قراءة الصورة.'
+  }
+
   reader.readAsDataURL(file)
 }
 
@@ -252,7 +265,7 @@ const filteredNotebook = computed(() => {
       <div class="brand-lockup" @click="goTo('home')" style="cursor: pointer;">
         <div class="brand-mark" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-           <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="1.5" />
+            <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" stroke-width="1.5" />
             <path d="M6.5 12C8.2 9.3 10 8 12 8C14 8 15.8 9.3 17.5 12C15.8 14.7 14 16 12 16C10 16 8.2 14.7 6.5 12Z" stroke="currentColor" stroke-width="1.5" />
             <circle cx="12" cy="12" r="1.8" fill="#A67C52" />
           </svg>
@@ -320,7 +333,7 @@ const filteredNotebook = computed(() => {
       </section>
     </main>
 
-    <!-- 2. صفحة التحليل المستقلة -->
+   <!-- 2. صفحة التحليل المستقلة -->
     <main v-else-if="page === 'studio'" class="grid-main">
       <section class="card">
         <input
@@ -356,9 +369,31 @@ const filteredNotebook = computed(() => {
           />
         </div>
       </section>
-       <aside class="card">
-        <span style="font-size: 0.85rem; color: var(--ink-muted);">{{ current.spaceType }}</span>
-        <h2 style="margin: 4px 0 8px;">{{ current.title }}</h2>
+
+      <aside class="card studio-inspector">
+        <div class="inspector-fields">
+          <label class="inspector-label">
+            عنوان المساحة
+            <input
+              v-model="current.title"
+              type="text"
+              class="inspector-input"
+              placeholder="اكتبي عنواناً للقطة"
+            />
+          </label>
+
+          <label class="inspector-label">
+            نوع الفراغ
+            <select v-model="current.spaceType" class="inspector-input">
+              <option value="صالات">صالات</option>
+              <option value="غرف نوم">غرف نوم</option>
+              <option value="مكاتب">مكاتب</option>
+            </select>
+          </label>
+        </div>
+
+        <span style="font-size: 0.9rem; color: var(--ink-muted);">{{ current.spaceType }}</span>
+        <h2 style="margin: 4px 0 10px;">{{ current.title }}</h2>
 
         <div class="ratio-bar">
           <div :style="{ width: current.ratios.primary + '%', background: current.colors.primary }"></div>
@@ -366,10 +401,10 @@ const filteredNotebook = computed(() => {
           <div :style="{ width: current.ratios.accent + '%', background: current.colors.accent }"></div>
         </div>
 
-        <div style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.85rem; color: var(--ink-muted); margin-bottom: 10px;">
-          <span>60% {{ current.colors.primary }}</span>
-          <span>30% {{ current.colors.secondary }}</span>
-          <span>10% {{ current.colors.accent }}</span>
+        <div style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.9rem; color: var(--ink-muted); margin-bottom: 12px;">
+          <span>60% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.primary }}</span></span>
+          <span>30% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.secondary }}</span></span>
+          <span>10% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.accent }}</span></span>
         </div>
 
         <ul class="lesson-list">
@@ -377,11 +412,13 @@ const filteredNotebook = computed(() => {
         </ul>
 
         <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-          <button class="btn-primary" @click="saveToNotebook">حفظ في الدفتر</button>
+          <button class="btn-primary" :disabled="isExtracting" @click="saveToNotebook">
+            {{ isExtracting ? 'جاري استخراج الألوان...' : 'حفظ في الدفتر' }}
+          </button>
           <button class="btn-secondary" @click="goTo('notebook')">عرض الدفتر</button>
         </div>
 
-        <p v-if="statusMessage" style="margin-top: 12px; font-size: 0.9rem; color: var(--accent-warm);">
+        <p v-if="statusMessage" style="margin-top: 12px; font-size: 0.95rem; color: var(--accent-warm);">
           {{ statusMessage }}
         </p>
       </aside>
@@ -404,9 +441,12 @@ const filteredNotebook = computed(() => {
         </div>
       </div>
 
-      <p v-if="filteredNotebook.length === 0" class="brand-sub" style="margin: 12px 0;">
-        لا توجد عناصر محفوظة في هذا التصنيف حالياً.
-      </p>
+      <div v-if="filteredNotebook.length === 0" style="padding: 16px 0;">
+        <p class="brand-sub" style="margin: 0 0 12px; font-size: 0.98rem;">
+          لا توجد عناصر محفوظة في هذا التصنيف حالياً.
+        </p>
+        <button class="btn-primary" @click="goTo('studio')">الانتقال إلى التحليل</button>
+      </div>
 
       <div v-else class="history-grid">
         <article
@@ -420,10 +460,17 @@ const filteredNotebook = computed(() => {
             style="width: 100%; height: 150px; object-fit: cover; display: block;"
           />
           <div style="padding: 12px;">
-            <strong>{{ item.title }}</strong>
-            <div style="font-size: 0.82rem; color: var(--ink-muted); margin: 4px 0 10px;">
+            <strong style="font-size: 1rem;">{{ item.title }}</strong>
+            <div style="font-size: 0.88rem; color: var(--ink-muted); margin: 4px 0 8px;">
               {{ item.spaceType }}
             </div>
+
+            <div class="ratio-bar" style="height: 6px; margin-bottom: 10px;">
+              <div :style="{ width: (item.ratios?.primary ?? 60) + '%', background: item.colors?.primary }"></div>
+              <div :style="{ width: (item.ratios?.secondary ?? 30) + '%', background: item.colors?.secondary }"></div>
+              <div :style="{ width: (item.ratios?.accent ?? 10) + '%', background: item.colors?.accent }"></div>
+            </div>
+
             <div style="display: flex; gap: 8px;">
               <button
                 class="btn-secondary"
@@ -445,7 +492,7 @@ const filteredNotebook = computed(() => {
       </div>
     </section>
 
-    <!-- 4. صفحة الدخول والتسجيل المستقلة -->
+   <!-- 4. صفحة الدخول والتسجيل المستقلة -->
     <section v-else class="auth-wrap">
       <div class="card">
         <div class="nav-pills" style="margin-bottom: 16px;">
@@ -460,7 +507,8 @@ const filteredNotebook = computed(() => {
         <h2 style="margin: 0 0 14px;">
           {{ authMode === 'login' ? 'أهلاً بعودتك' : 'ابدئي دفتر جديد' }}
         </h2>
-[21/12/2026 02:19 م] Khadija Ahmed: <form @submit.prevent="submitAuth">
+
+        <form @submit.prevent="submitAuth">
           <div v-if="authMode === 'signup'" class="field">
             <label>الاسم</label>
             <input v-model="fullName" type="text" placeholder="اكتبي اسمك" />
@@ -475,12 +523,13 @@ const filteredNotebook = computed(() => {
             <label>كلمة المرور</label>
             <input v-model="password" type="password" placeholder="••••••••" />
           </div>
+
           <button class="btn-primary" type="submit" style="width: 100%;">
             {{ authMode === 'login' ? 'دخول' : 'إنشاء الحساب' }}
           </button>
         </form>
 
-        <p v-if="authNotice" style="margin-top: 12px; font-size: 0.9rem; color: var(--accent-warm);">
+        <p v-if="authNotice" style="margin-top: 12px; font-size: 0.95rem; color: var(--accent-warm);">
           {{ authNotice }}
         </p>
       </div>
