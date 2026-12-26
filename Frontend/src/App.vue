@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
+import { analyzeImage } from './imageAnalyzer.js'
 
 // 'home' | 'studio' | 'notebook' | 'login' | 'signup'
 const page = ref('home')
@@ -58,7 +59,7 @@ onMounted(() => {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         notebookItems.value = parsed
       }
     }
@@ -90,87 +91,11 @@ const email = ref('')
 const password = ref('')
 const fullName = ref('')
 
-function rgbToHex(r, g, b) {
-  const toHex = (n) =>
-    Math.max(0, Math.min(255, Math.round(n)))
-      .toString(16)
-      .padStart(2, '0')
-  return '#' + toHex(r) + toHex(g) + toHex(b)
-}
 
-function colorDistance(a, b) {
-  return Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b)
-}
 
-function extractPaletteFromDataUrl(dataUrl) {
-  return new Promise((resolve) => {
-    const img = new Image()
-    img.onload = () => {
-      const canvas = document.createElement('canvas')
-      const size = 64
-      canvas.width = size
-      canvas.height = size
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })
-      if (!ctx) {
-        resolve({ primary: '#f2efe8', secondary: '#35495e', accent: '#a67c52' })
-        return
-      }
 
-      ctx.drawImage(img, 0, 0, size, size)
-      const imageData = ctx.getImageData(0, 0, size, size)
-      const data = imageData.data
-      const buckets = new Map()
-      for (let i = 0; i < data.length; i += 4) {
-        const alpha = data[i + 3]
-        if (alpha < 128) continue
-        const r = Math.round(data[i] / 24) * 24
-        const g = Math.round(data[i + 1] / 24) * 24
-        const b = Math.round(data[i + 2] / 24) * 24
-        const key = r + ',' + g + ',' + b
-        const entry = buckets.get(key) || { r: 0, g: 0, b: 0, count: 0 }
-        entry.r += data[i]
-        entry.g += data[i + 1]
-        entry.b += data[i + 2]
-        entry.count += 1
-        buckets.set(key, entry)
-      }
 
-      const sorted = Array.from(buckets.values())
-        .map((e) => ({
-          r: e.r / e.count,
-          g: e.g / e.count,
-          b: e.b / e.count,
-          count: e.count
-        }))
-        .sort((a, b) => b.count - a.count)
 
-      const picked = []
-      for (const candidate of sorted) {
-        if (picked.every((p) => colorDistance(p, candidate) > 55)) {
-          picked.push(candidate)
-        }
-        if (picked.length === 3) break
-      }
-
-      const fallback = [
-        { r: 242, g: 239, b: 232 },
-        { r: 53, g: 73, b: 94 },
-        { r: 166, g: 124, b: 82 }
-      ]
-      while (picked.length < 3) picked.push(fallback[picked.length])
-
-      resolve({
-        primary: rgbToHex(picked[0].r, picked[0].g, picked[0].b),
-        secondary: rgbToHex(picked[1].r, picked[1].g, picked[1].b),
-        accent: rgbToHex(picked[2].r, picked[2].g, picked[2].b)
-      })
-    }
-    img.onerror = () => {
-      resolve({ primary: '#f2efe8', secondary: '#35495e', accent: '#a67c52' })
-    }
-    img.src = dataUrl
-  })
-}
 
 function goTo(target) {
   page.value = target
@@ -190,56 +115,40 @@ function triggerUpload() {
   fileInputRef.value?.click()
 }
 
-function handleFileUpload(event) {
+async function handleFileUpload(event) {
   const input = event.target
-  const file = input.files && input.files[0]
+  const file = input.files?.[0]
   if (!file) return
 
   isExtracting.value = true
-  const reader = new FileReader()
-
-  reader.onload = async () => {
-    try {
-      const dataUrl = String(reader.result || '')
-      const palette = await extractPaletteFromDataUrl(dataUrl)
-      const cleanName = file.name.replace(/\.[^/.]+$/, '') || 'مساحة مرفوعة'
-
-      current.value = {
-        id: 'upload-' + Date.now(),
-        title: cleanName,
-        spaceType: 'صالات',
-        image: dataUrl,
-        ratios: { primary: 60, secondary: 30, accent: 10 },
-        colors: palette,
-        notes: [
-          'اللون السائد المستخرج: ' + palette.primary,
-          'اللون الثانوي المستخرج: ' + palette.secondary,
-          'لمسة التركيز المستخرجة: ' + palette.accent
-        ]
-      }
-      statusMessage.value = 'تم استخراج الألوان من الصورة؛ راجعي العنوان والتصنيف ثم احفظي.'
-    } catch (err) {
-      statusMessage.value = 'تعذّر استخراج الألوان من الصورة.'
-    } finally {
-      isExtracting.value = false
-      input.value = ''
+  try {
+    const { image, colors, ratios, light } = await analyzeImage(file)
+    current.value = {
+      id: 'upload-' + Date.now(),
+      title: file.name.replace(/\.[^/.]+$/, '') || 'مساحة مرفوعة',
+      spaceType: 'صالات',
+      image, colors, ratios, light,
+      notes: [
+       ` سطوع الصورة: ${light.brightness}%`,
+       ` حرارة الألوان: ${light.temperature}`,
+       ` التباين: ${light.contrast}`
+      ]
     }
-  }
-
-  reader.onerror = () => {
+    statusMessage.value = 'تم التحليل؛ راجعي العنوان والتصنيف ثم احفظي.'
+  } catch {
+    statusMessage.value = 'تعذّر تحليل الصورة.'
+  } finally {
     isExtracting.value = false
-    statusMessage.value = 'تعذّر قراءة الصورة.'
+    input.value = ''
   }
-
-  reader.readAsDataURL(file)
 }
 
 function saveToNotebook() {
-  const exists = notebookItems.value.some((item) => item.id === current.value.id)
-  if (!exists) {
-    notebookItems.value.unshift({ ...current.value, notes: [...current.value.notes] })
-  }
-  statusMessage.value = 'أُضيفت اللقطة إلى الدفتر.'
+  const copy = { ...current.value, notes: [...current.value.notes] }
+  const i = notebookItems.value.findIndex((item) => item.id === copy.id)
+  if (i === -1) notebookItems.value.unshift(copy)
+  else notebookItems.value[i] = copy
+  statusMessage.value = 'تم الحفظ في الدفتر.'
 }
 
 function submitAuth() {
@@ -401,10 +310,10 @@ const filteredNotebook = computed(() => {
           <div :style="{ width: current.ratios.accent + '%', background: current.colors.accent }"></div>
         </div>
 
-        <div style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.9rem; color: var(--ink-muted); margin-bottom: 12px;">
-          <span>60% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.primary }}</span></span>
-          <span>30% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.secondary }}</span></span>
-          <span>10% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.accent }}</span></span>
+       <div style="display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.9rem; color: var(--ink-muted); margin-bottom: 12px;">
+          <span>{{ current.ratios.primary }}% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.primary }}</span></span>
+          <span>{{ current.ratios.secondary }}% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.secondary }}</span></span>
+          <span>{{ current.ratios.accent }}% <span dir="ltr" style="unicode-bidi: isolate;">{{ current.colors.accent }}</span></span>
         </div>
 
         <ul class="lesson-list">
